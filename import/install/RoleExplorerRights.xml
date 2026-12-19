@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE sailpoint PUBLIC "sailpoint.dtd" "sailpoint.dtd">
+<sailpoint>
+  <SPRight name="ViewRoleExplorerPlugin" displayName="View Role Explorer plugin">
+    <Description>Lets a user open the Role Explorer page and call its REST API.</Description>
+  </SPRight>
+  <Capability name="RoleExplorerUser" displayName="Role Explorer User">
+    <Description>Grants access to the Role Explorer plugin.</Description>
+    <RightRefs>
+      <Reference class="sailpoint.object.SPRight" name="ViewRoleExplorerPlugin"/>
+    </RightRefs>
+  </Capability>
+</sailpoint>

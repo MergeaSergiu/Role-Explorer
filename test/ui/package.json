@@ -1,0 +1,6 @@
+{
+  "name": "role-explorer-ui-tests",
+  "private": true,
+  "description": "Headless browser tests for the Role Explorer UI",
+  "dependencies": { "puppeteer-core": "26.3.0" }
+}

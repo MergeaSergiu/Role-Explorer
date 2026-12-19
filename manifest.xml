@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Plugin PUBLIC "sailpoint.dtd" "sailpoint.dtd">
+<Plugin certificationLevel="None"
+        displayName="Role Explorer"
+        minSystemVersion="8.0"
+        name="RoleExplorer"
+        rightRequired="ViewRoleExplorerPlugin"
+        version="1.0.0">
+  <Attributes>
+    <Map>
+      <entry key="minUpgradableVersion" value="1.0.0"/>
+      <entry key="fullPage">
+        <value>
+          <FullPage title="Role Explorer"/>
+        </value>
+      </entry>
+      <entry key="restResources">
+        <value>
+          <List>
+            <String>com.roleexplorer.rest.RoleExplorerResource</String>
+          </List>
+        </value>
+      </entry>
+      <entry key="settings">
+        <value>
+          <List>
+            <Setting name="respectScopes" dataType="boolean" defaultValue="true"
+                     label="Respect authorization scopes"
+                     helpText="Only show roles and identities inside the logged-in user's IdentityIQ scopes. Turn off only if everyone with access to this plugin may see the whole tenant."/>
+            <Setting name="candidateMaxScan" dataType="int" defaultValue="20000"
+                     label="Max identities to scan for assignment criteria"
+                     helpText="Upper limit on how many active identities are checked against a role's assignment criteria in one run."/>
+            <Setting name="candidateMaxMatches" dataType="int" defaultValue="500"
+                     label="Max unassigned matches to return"
+                     helpText="Scanning stops once this many matching, not-yet-assigned identities are found."/>
+          </List>
+        </value>
+      </entry>
+      <entry key="snippets">
+        <value>
+          <List>
+            <Snippet regexPattern=".*" rightRequired="ViewRoleExplorerPlugin">
+              <Scripts>
+                <String>ui/js/menu.js</String>
+              </Scripts>
+            </Snippet>
+          </List>
+        </value>
+      </entry>
+    </Map>
+  </Attributes>
+</Plugin>
