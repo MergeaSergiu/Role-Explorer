@@ -15,12 +15,20 @@ fetch org/glassfish/hk2/external/jakarta.inject/2.6.1/jakarta.inject-2.6.1.jar
 fetch jakarta/annotation/jakarta.annotation-api/1.3.5/jakarta.annotation-api-1.3.5.jar
 fetch org/glassfish/hk2/osgi-resource-locator/1.0.3/osgi-resource-locator-1.0.3.jar
 
+# Java uses ";" between classpath entries on Windows (Git Bash) and ":" elsewhere.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SEP=";" ;; *) SEP=":" ;; esac
+
+CP="test/.out"
+for j in javax.ws.rs-api-2.1.1 commons-logging-1.2 jersey-common-2.35 jakarta.inject-2.6.1 jakarta.annotation-api-1.3.5 osgi-resource-locator-1.0.3; do
+  CP="$CP$SEP$LIB/$j.jar"
+done
+
 echo "== Java unit tests"
 rm -rf test/.out && mkdir -p test/.out
 javac -nowarn -encoding UTF-8 -d test/.out -cp "$LIB/*" \
   $(find test/stubs src test/java -name '*.java')
 java -jar "$LIB/junit-platform-console-standalone-1.10.2.jar" execute \
-  -cp "test/.out:$LIB/javax.ws.rs-api-2.1.1.jar:$LIB/commons-logging-1.2.jar:$LIB/jersey-common-2.35.jar:$LIB/jakarta.inject-2.6.1.jar:$LIB/jakarta.annotation-api-1.3.5.jar:$LIB/osgi-resource-locator-1.0.3.jar" \
+  -cp "$CP" \
   --select-package com.roleexplorer.rest --details=tree --disable-banner
 
 echo "== UI tests"

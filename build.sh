@@ -17,5 +17,5 @@ jar cf build/plugin/lib/role-explorer-${VERSION}.jar -C build/classes .
 
 cp manifest.xml build/plugin/
 cp -r ui import build/plugin/
-(cd build/plugin && zip -qr ../RoleExplorer-${VERSION}.zip .)
+jar cfM build/RoleExplorer-${VERSION}.zip -C build/plugin .
 echo "Built build/RoleExplorer-${VERSION}.zip"

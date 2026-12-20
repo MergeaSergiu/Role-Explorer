@@ -359,4 +359,134 @@ class RoleExplorerResourceTest {
         assertEquals("a_INFO fake", RoleExplorerResource.forLog("a\nINFO fake"));
         assertEquals("x__y", RoleExplorerResource.forLog("x\r\ny"));
     }
+
+    // ---------------------------------------------------------------- entitlements of contained roles
+
+    static final Application SAP = new Application("SAP"), AD = new Application("Active Directory");
+
+    static Map<String, Object> node(Object list, String name) {
+        for (Map<String, Object> n : list(list)) if (name.equals(n.get("name"))) return n;
+        throw new AssertionError("no node " + name + " in " + names(list));
+    }
+    static List<Object> values(Object rows) { List<Object> v = new ArrayList<>(); for (Map<String, Object> r : list(rows)) v.add(r.get("value")); return v; }
+
+    @Test
+    void businessRoleShowsTheEntitlementsOfTheItRoleItRequires() throws Exception {
+        itRead.profiles.add(new Profile(SAP, Filter.containsAll("groups", Arrays.asList("SAP_FI_READ", "SAP_CO_READ"))));
+        Map<String, Object> r = api.getEntitlements(analyst.getId());
+
+        assertEquals("Finance Analyst", ((Map<String, Object>) r.get("role")).get("name"));
+        assertTrue(list(((Map<String, Object>) r.get("role")).get("entitlements")).isEmpty());
+        Map<String, Object> it = node(r.get("contained"), "IT-SAP-Read");
+        assertEquals("requires", it.get("relation"));
+        assertEquals("it", it.get("type"));
+        List<Map<String, Object>> rows = list(it.get("entitlements"));
+        assertEquals(Arrays.asList("SAP_FI_READ", "SAP_CO_READ"), values(rows));
+        assertEquals("SAP", rows.get(0).get("application"));
+        assertEquals("groups", rows.get(0).get("attribute"));
+        assertEquals("CONTAINS_ALL", rows.get(0).get("operation"));
+        assertEquals("entitlement", rows.get(0).get("kind"));
+        assertEquals(false, r.get("truncated"));
+    }
+
+    @Test
+    void permittedRolesAreListedWithTheirOwnRelation() throws Exception {
+        itRead.profiles.add(new Profile(SAP, Filter.eq("groups", "SAP_FI_READ")));
+        Map<String, Object> it = node(api.getEntitlements(controller.getId()).get("contained"), "IT-SAP-Read");
+        assertEquals("permits", it.get("relation"));
+        assertEquals(Collections.singletonList("SAP_FI_READ"), values(it.get("entitlements")));
+    }
+
+    @Test
+    void entitlementsOfInheritedAndNestedRolesAreIncluded() throws Exception {
+        Bundle base = ctx.role("IT-AD-Base", "it");
+        base.profiles.add(new Profile(AD, Filter.eq("memberOf", "CN=Staff,OU=Groups")));
+        itRead.inheritance.add(base);
+        itRead.profiles.add(new Profile(SAP, Filter.eq("groups", "SAP_FI_READ")));
+
+        // Senior inherits Analyst, which requires IT-SAP-Read, which inherits IT-AD-Base.
+        Map<String, Object> r = api.getEntitlements(senior.getId());
+        Map<String, Object> a = node(r.get("contained"), "Finance Analyst");
+        assertEquals("inherits", a.get("relation"));
+        Map<String, Object> it = node(a.get("children"), "IT-SAP-Read");
+        assertEquals("requires", it.get("relation"));
+        Map<String, Object> b = node(it.get("children"), "IT-AD-Base");
+        assertEquals("inherits", b.get("relation"));
+        assertEquals(Collections.singletonList("CN=Staff,OU=Groups"), values(b.get("entitlements")));
+        assertEquals("Active Directory", list(b.get("entitlements")).get(0).get("application"));
+    }
+
+    @Test
+    void theRolesOwnProfilesAndPermissionsAreShown() throws Exception {
+        Profile p = new Profile(SAP, Filter.eq("groups", "SAP_FI_READ"));
+        p.permissions.add(new Permission("FI_TABLE", "read,write"));
+        itRead.profiles.add(p);
+        itRead.orProfiles = true;
+        Map<String, Object> self = (Map<String, Object>) api.getEntitlements(itRead.getId()).get("role");
+        assertEquals(true, self.get("orProfiles"));
+        List<Map<String, Object>> rows = list(self.get("entitlements"));
+        assertEquals(2, rows.size());
+        assertEquals("permission", rows.get(1).get("kind"));
+        assertEquals("FI_TABLE", rows.get(1).get("attribute"));
+        assertEquals("read,write", rows.get(1).get("value"));
+    }
+
+    @Test
+    void orAndNotProfilesAreFlattenedWithTheirLogic() throws Exception {
+        itRead.profiles.add(new Profile(SAP,
+                Filter.or(Filter.eq("groups", "A"), Filter.eq("groups", "B")),
+                Filter.not(Filter.eq("groups", "SAP_ALL"))));
+        List<Map<String, Object>> rows = list(((Map<String, Object>) api.getEntitlements(itRead.getId()).get("role")).get("entitlements"));
+        assertEquals(Arrays.asList("A", "B", "SAP_ALL"), values(rows));
+        assertEquals(true, rows.get(0).get("any"));
+        assertEquals(false, rows.get(0).get("negated"));
+        assertEquals(false, rows.get(2).get("any"));
+        assertEquals(true, rows.get(2).get("negated"));
+    }
+
+    @Test
+    void entitlementDisplayNamesComeFromTheCatalog() throws Exception {
+        itRead.profiles.add(new Profile(AD, Filter.containsAll("memberOf", Arrays.asList("CN=FIN_RO,OU=G", "CN=Other,OU=G"))));
+        ctx.entitlement(AD, "memberOf", "CN=FIN_RO,OU=G", "Finance read-only");
+        ctx.entitlement(SAP, "memberOf", "CN=Other,OU=G", "wrong application");
+        List<Map<String, Object>> rows = list(node(api.getEntitlements(analyst.getId()).get("contained"), "IT-SAP-Read").get("entitlements"));
+        assertEquals("Finance read-only", rows.get(0).get("displayName"));
+        assertNull(rows.get(1).get("displayName"), "catalog entry of another application must not match");
+    }
+
+    @Test
+    void entitlementQueriesAreScopedAndOutOfScopeRolesAreLeftOut() throws Exception {
+        Bundle hidden = ctx.role("IT-Hidden", "it");
+        hidden.profiles.add(new Profile(SAP, Filter.eq("groups", "SECRET")));
+        analyst.requirements.add(hidden);
+        ctx.outOfScope.add(hidden.getId());
+        itRead.profiles.add(new Profile(SAP, Filter.eq("groups", "SAP_FI_READ")));
+
+        Map<String, Object> r = api.getEntitlements(analyst.getId());
+        assertEquals(Collections.singletonList("IT-SAP-Read"), names(r.get("contained")));
+        assertFalse(String.valueOf(r).contains("SECRET"));
+        for (QueryOptions q : ctx.queries) assertTrue(q.scopeResults, "unscoped query: " + q.filters);
+
+        ctx.outOfScope.add(analyst.getId());
+        WebApplicationException e = assertThrows(WebApplicationException.class, () -> api.getEntitlements(analyst.getId()));
+        assertEquals(404, status(e));
+    }
+
+    @Test
+    void entitlementWalkMarksLoopsAndIsCapped() throws Exception {
+        itRead.requirements.add(analyst); // loop: analyst -> itRead -> analyst
+        Map<String, Object> it = node(api.getEntitlements(analyst.getId()).get("contained"), "IT-SAP-Read");
+        Map<String, Object> loop = node(it.get("children"), "Finance Analyst");
+        assertEquals(true, loop.get("cycle"));
+        assertTrue(list(loop.get("children")).isEmpty());
+
+        // Too many entitlement values: the response is cut and says so.
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < RoleExplorerResource.MAX_ENTITLEMENT_ROWS + 10; i++) many.add("G" + i);
+        birthright.profiles.add(new Profile(AD, Filter.containsAll("memberOf", many)));
+        Map<String, Object> r = api.getEntitlements(birthright.getId());
+        assertEquals(true, r.get("truncated"));
+        assertEquals(RoleExplorerResource.MAX_ENTITLEMENT_ROWS, list(((Map<String, Object>) r.get("role")).get("entitlements")).size());
+    }
 }
+

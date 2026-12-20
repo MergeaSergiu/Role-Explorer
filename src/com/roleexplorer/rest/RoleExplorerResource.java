@@ -1,6 +1,10 @@
 package com.roleexplorer.rest;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -29,6 +33,9 @@ import sailpoint.object.Filter;
 import sailpoint.object.GroupDefinition;
 import sailpoint.object.Identity;
 import sailpoint.object.IdentitySelector;
+import sailpoint.object.ManagedAttribute;
+import sailpoint.object.Permission;
+import sailpoint.object.Profile;
 import sailpoint.object.QueryOptions;
 import sailpoint.object.RoleAssignment;
 import sailpoint.rest.plugin.BasePluginResource;
@@ -48,6 +55,9 @@ import sailpoint.tools.GeneralException;
  *   GET roles/{id}/candidates?maxScan=&maxMatches=
  *                                              identities that match the role's assignment
  *                                              criteria but do not have it assigned yet
+ *   GET roles/{id}/entitlements                entitlements (profiles) of the role itself and of
+ *                                              every role it contains (inherits / requires /
+ *                                              permits), walked down the role model
  *
  * Security notes:
  *   - Every call needs the ViewRoleExplorerPlugin right (class-level @RequiredRight).
@@ -72,6 +82,9 @@ public class RoleExplorerResource extends BasePluginResource {
     static final int MAX_QUERY_LENGTH = 100;
     static final int MAX_ID_LENGTH = 128;
     static final int DECACHE_EVERY = 100;
+    static final int MAX_ENTITLEMENT_ROWS = 2000;
+    static final int MAX_NAME_LOOKUP_GROUPS = 50;
+    static final int NAME_LOOKUP_CHUNK = 100;
 
     static final int DEFAULT_MAX_SCAN = 20000;
     static final int DEFAULT_MAX_MATCHES = 500;
@@ -409,6 +422,239 @@ public class RoleExplorerResource extends BasePluginResource {
         out.put("maxScan", maxScan);
         out.put("maxMatches", maxMatches);
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Entitlements of the role and of the roles it contains
+    // ------------------------------------------------------------------
+
+    /** Shared state of one entitlement walk: budgets, scope cache, collected rows. */
+    private static final class EntitlementWalk {
+        int nodesLeft = MAX_TREE_NODES;
+        int rowsLeft = MAX_ENTITLEMENT_ROWS;
+        boolean truncated;
+        final Map<String, Boolean> scopeCache = new HashMap<String, Boolean>();
+        final List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+    }
+
+    @GET
+    @Path("roles/{id}/entitlements")
+    public Map<String, Object> getEntitlements(@PathParam("id") String id) throws GeneralException {
+        Bundle role = loadRole(id);
+        EntitlementWalk walk = new EntitlementWalk();
+
+        Map<String, Object> self = summarize(role);
+        self.put("orProfiles", role.isOrProfiles());
+        self.put("entitlements", entitlementsOf(role, walk));
+
+        // Every role this role contains, directly and further down the model. Out-of-scope
+        // roles are left out exactly like everywhere else.
+        Set<String> path = new HashSet<String>();
+        path.add(role.getId());
+        List<Map<String, Object>> contained = new ArrayList<Map<String, Object>>();
+        addContained(contained, role, path, 1, walk);
+
+        addDisplayNames(walk.rows);
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("role", self);
+        out.put("contained", contained);
+        out.put("truncated", walk.truncated);
+        return out;
+    }
+
+    /**
+     * Adds the roles a role contains: roles it inherits from (their entitlements are part of it),
+     * roles it requires (granted together with it) and roles it permits (can be requested).
+     * Stops at MAX_TREE_DEPTH levels and MAX_TREE_NODES roles; loops are marked, not followed.
+     */
+    private void addContained(List<Map<String, Object>> nodes, Bundle role, Set<String> path, int depth,
+                              EntitlementWalk walk) throws GeneralException {
+        addContainedNodes(nodes, role.getInheritance(), "inherits", path, depth, walk);
+        addContainedNodes(nodes, role.getRequirements(), "requires", path, depth, walk);
+        addContainedNodes(nodes, role.getPermits(), "permits", path, depth, walk);
+    }
+
+    private void addContainedNodes(List<Map<String, Object>> nodes, List<Bundle> roles, String relation,
+                                   Set<String> path, int depth, EntitlementWalk walk) throws GeneralException {
+        if (roles == null || roles.isEmpty()) return;
+        List<Bundle> sorted = new ArrayList<Bundle>(roles);
+        sorted.removeAll(Collections.singleton(null));
+        Collections.sort(sorted, new Comparator<Bundle>() {
+            public int compare(Bundle a, Bundle b) {
+                return String.valueOf(a.getName()).compareToIgnoreCase(String.valueOf(b.getName()));
+            }
+        });
+        for (Bundle child : sorted) {
+            if (!inScope(child, walk)) continue;
+            if (walk.nodesLeft <= 0) {
+                walk.truncated = true;
+                return;
+            }
+            walk.nodesLeft--;
+            Map<String, Object> node = summarize(child);
+            node.put("relation", relation);
+            node.put("orProfiles", child.isOrProfiles());
+            List<Map<String, Object>> children = new ArrayList<Map<String, Object>>();
+            if (path.contains(child.getId())) {
+                node.put("cycle", true);
+                node.put("entitlements", new ArrayList<Object>());
+            } else {
+                node.put("entitlements", entitlementsOf(child, walk));
+                if (depth >= MAX_TREE_DEPTH) {
+                    if (hasContained(child)) walk.truncated = true;
+                } else {
+                    path.add(child.getId());
+                    addContained(children, child, path, depth + 1, walk);
+                    path.remove(child.getId());
+                }
+            }
+            node.put("children", children);
+            nodes.add(node);
+        }
+    }
+
+    private static boolean hasContained(Bundle b) {
+        return notEmpty(b.getInheritance()) || notEmpty(b.getRequirements()) || notEmpty(b.getPermits());
+    }
+
+    private static boolean notEmpty(Collection<?> c) {
+        return c != null && !c.isEmpty();
+    }
+
+    private boolean inScope(Bundle role, EntitlementWalk walk) throws GeneralException {
+        Boolean known = walk.scopeCache.get(role.getId());
+        if (known == null) {
+            known = isInScope(role);
+            walk.scopeCache.put(role.getId(), known);
+        }
+        return known;
+    }
+
+    /**
+     * Flattens a role's entitlement profiles into one row per value:
+     * application, attribute, value, plus how the profile matches it.
+     */
+    private List<Map<String, Object>> entitlementsOf(Bundle role, EntitlementWalk walk) {
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        List<Profile> profiles = role.getProfiles();
+        if (profiles == null) return rows;
+        for (Profile p : profiles) {
+            if (p == null) continue;
+            String app = p.getApplication() != null ? p.getApplication().getName() : null;
+            List<Filter> constraints = p.getConstraints();
+            if (constraints != null) {
+                for (Filter f : constraints) flatten(f, app, false, false, rows, walk);
+            }
+            List<Permission> permissions = p.getPermissions();
+            if (permissions != null) {
+                for (Permission perm : permissions) {
+                    if (perm == null) continue;
+                    Map<String, Object> row = newRow(rows, walk, "permission", app);
+                    if (row == null) return rows;
+                    row.put("attribute", perm.getTarget());
+                    row.put("value", perm.getRights());
+                    row.put("operation", "RIGHTS");
+                }
+            }
+        }
+        return rows;
+    }
+
+    private void flatten(Filter f, String app, boolean any, boolean negated,
+                         List<Map<String, Object>> rows, EntitlementWalk walk) {
+        if (f == null) return;
+        if (f instanceof Filter.CompositeFilter) {
+            Filter.CompositeFilter c = (Filter.CompositeFilter) f;
+            String op = String.valueOf(c.getOperation());
+            boolean childAny = any || "OR".equals(op);
+            boolean childNegated = negated ^ "NOT".equals(op);
+            List<Filter> children = c.getChildren();
+            if (children != null) {
+                for (Filter child : children) flatten(child, app, childAny, childNegated, rows, walk);
+            }
+            return;
+        }
+        if (f instanceof Filter.LeafFilter) {
+            Filter.LeafFilter leaf = (Filter.LeafFilter) f;
+            Object value = leaf.getValue();
+            List<Object> values = new ArrayList<Object>();
+            if (value instanceof Collection) values.addAll((Collection<?>) value);
+            else values.add(value);
+            for (Object v : values) {
+                Map<String, Object> row = newRow(rows, walk, "entitlement", app);
+                if (row == null) return;
+                row.put("attribute", leaf.getProperty());
+                row.put("value", v != null ? v.toString() : null);
+                row.put("operation", String.valueOf(leaf.getOperation()));
+                row.put("any", any);
+                row.put("negated", negated);
+            }
+            return;
+        }
+        // Any other filter kind: show it as written.
+        Map<String, Object> row = newRow(rows, walk, "expression", app);
+        if (row != null) row.put("value", f.toString());
+    }
+
+    private Map<String, Object> newRow(List<Map<String, Object>> rows, EntitlementWalk walk, String kind, String app) {
+        if (walk.rowsLeft <= 0) {
+            walk.truncated = true;
+            return null;
+        }
+        walk.rowsLeft--;
+        Map<String, Object> row = new LinkedHashMap<String, Object>();
+        row.put("kind", kind);
+        row.put("application", app);
+        rows.add(row);
+        walk.rows.add(row);
+        return row;
+    }
+
+    /**
+     * Looks up the entitlement catalog display name of each value (AD group DNs are hard to
+     * read). Best effort: if anything goes wrong the raw values are still shown.
+     */
+    private void addDisplayNames(List<Map<String, Object>> rows) {
+        Map<String, Map<String, List<Map<String, Object>>>> groups =
+                new LinkedHashMap<String, Map<String, List<Map<String, Object>>>>();
+        for (Map<String, Object> row : rows) {
+            if (!"entitlement".equals(row.get("kind"))) continue;
+            Object app = row.get("application"), attr = row.get("attribute"), value = row.get("value");
+            if (app == null || attr == null || value == null) continue;
+            String key = app + "\u0000" + attr;
+            Map<String, List<Map<String, Object>>> byValue = groups.get(key);
+            if (byValue == null) {
+                if (groups.size() >= MAX_NAME_LOOKUP_GROUPS) continue;
+                byValue = new LinkedHashMap<String, List<Map<String, Object>>>();
+                groups.put(key, byValue);
+            }
+            List<Map<String, Object>> same = byValue.get(value.toString());
+            if (same == null) byValue.put(value.toString(), same = new ArrayList<Map<String, Object>>());
+            same.add(row);
+        }
+        try {
+            for (Map.Entry<String, Map<String, List<Map<String, Object>>>> g : groups.entrySet()) {
+                String[] k = g.getKey().split("\u0000", 2);
+                List<String> values = new ArrayList<String>(g.getValue().keySet());
+                for (int i = 0; i < values.size(); i += NAME_LOOKUP_CHUNK) {
+                    List<String> chunk = values.subList(i, Math.min(values.size(), i + NAME_LOOKUP_CHUNK));
+                    QueryOptions qo = scoped(new QueryOptions());
+                    qo.addFilter(Filter.eq("application.name", k[0]));
+                    qo.addFilter(Filter.eq("attribute", k[1]));
+                    qo.addFilter(Filter.in("value", chunk));
+                    Iterator<Object[]> it = getContext().search(ManagedAttribute.class, qo, "value,displayName");
+                    while (it.hasNext()) {
+                        Object[] r = it.next();
+                        if (r[0] == null || r[1] == null || r[1].toString().equals(r[0].toString())) continue;
+                        List<Map<String, Object>> hits = g.getValue().get(r[0].toString());
+                        if (hits != null) for (Map<String, Object> row : hits) row.put("displayName", r[1].toString());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("RoleExplorer could not look up entitlement display names", e);
+        }
     }
 
     // ------------------------------------------------------------------

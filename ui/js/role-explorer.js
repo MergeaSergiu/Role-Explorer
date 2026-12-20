@@ -14,17 +14,26 @@
   var TABS = [
     { id: 'partof', label: 'Part of' },
     { id: 'contains', label: 'Contains' },
+    { id: 'entitlements', label: 'Entitlements' },
     { id: 'identities', label: 'Identities' },
     { id: 'criteria', label: 'Assignment criteria' }
   ];
 
   var RELATION_LABEL = { requires: 'required by', permits: 'permitted by', inherits: 'inherited by' };
+  // Downward relations, as seen from the role that contains the other one.
+  var CONTAINS_LABEL = { inherits: 'Inherits from', requires: 'Requires', permits: 'Permits' };
+  var CONTAINS_HINT = {
+    inherits: function (p) { return 'Its entitlements are part of ' + p + '.'; },
+    requires: function (p) { return 'Granted together with ' + p + '.'; },
+    permits: function (p) { return 'Can be requested by people who have ' + p + '.'; }
+  };
 
   var state = {
     query: '', type: '', types: [], results: [],
     role: null, tab: 'partof',
     idKind: 'assigned', idFilter: '', idStart: 0, idPage: 25, idData: null,
-    candidates: null, candidatesLoading: false
+    candidates: null, candidatesLoading: false,
+    entData: null, entLoading: false, entFilter: ''
   };
 
   // ---------------------------------------------------------------- utils
@@ -160,10 +169,12 @@
       state.tab = tab || 'partof';
       state.idKind = 'assigned'; state.idFilter = ''; state.idStart = 0; state.idData = null;
       state.candidates = null; state.candFilter = '';
+      state.entData = null; state.entLoading = false; state.entFilter = '';
       setHash();
       renderSidebar();
       renderMain();
       if (state.tab === 'identities') loadIdentities();
+      if (state.tab === 'entitlements') loadEntitlements();
       if (state.tab === 'criteria' && runCandidates) loadCandidates();
     }).catch(showError);
   }
@@ -183,6 +194,15 @@
     api('roles/' + encodeURIComponent(state.role.id) + '/candidates').then(function (d) {
       state.candidates = d; state.candidatesLoading = false; renderMain();
     }).catch(function (e) { state.candidatesLoading = false; showError(e); renderMain(); });
+  }
+
+  function loadEntitlements() {
+    var id = state.role.id;
+    state.entLoading = true; renderMain();
+    api('roles/' + encodeURIComponent(id) + '/entitlements').then(function (d) {
+      if (!state.role || state.role.id !== id) return;
+      state.entData = d; state.entLoading = false; renderMain();
+    }).catch(function (e) { state.entLoading = false; showError(e); renderMain(); });
   }
 
   function showError(e) {
@@ -278,6 +298,7 @@
     append(main, body);
     if (state.tab === 'partof') renderPartOf(body, r);
     else if (state.tab === 'contains') renderContains(body, r);
+    else if (state.tab === 'entitlements') renderEntitlements(body, r);
     else if (state.tab === 'identities') renderIdentities(body, r);
     else renderCriteria(body, r);
   }
@@ -294,6 +315,7 @@
   function switchTab(id) {
     state.tab = id; setHash(); renderMain();
     if (id === 'identities') loadIdentities();
+    if (id === 'entitlements' && !state.entData && !state.entLoading) loadEntitlements();
   }
 
   // Part of -------------------------------------------------------------
@@ -348,10 +370,165 @@
               h('td', { text: x.hasSelector ? 'Yes' : '' }));
           }))) : h('p', { class: 'rx-empty', text: 'None.' }));
     }
+    if (r.requires.length + r.permits.length + r.inheritsFrom.length) {
+      append(body, h('div', { class: 'rx-toolbar rx-toolbar-end' },
+        h('button', { class: 'rx-btn rx-btn-ghost', text: 'Show the entitlements of these roles', onclick: function () { switchTab('entitlements'); } })));
+    }
     append(body,
       group('Required roles', 'Granted automatically to everyone who gets this role.', r.requires),
       group('Permitted roles', 'Can be requested by people who have this role.', r.permits),
       group('Inherits from', 'Parent roles in the role hierarchy.', r.inheritsFrom));
+  }
+
+
+  // Entitlements ----------------------------------------------------------
+
+  var OP_LABEL = { EQ: 'equals', CONTAINS_ALL: 'has', IN: 'one of', NE: 'not equal', LIKE: 'like',
+    NOTNULL: 'has any value', ISNULL: 'has no value', RIGHTS: 'rights' };
+
+  /** Every entitlement row in the answer, with the role it comes from and the path down to it. */
+  function entRows(d) {
+    var out = [];
+    (d.role.entitlements || []).forEach(function (e) { out.push({ e: e, role: d.role, path: [], granted: true }); });
+    (function walk(nodes, path, granted) {
+      (nodes || []).forEach(function (n) {
+        var g = granted && n.relation !== 'permits';
+        var p = path.concat([n]);
+        (n.entitlements || []).forEach(function (e) { out.push({ e: e, role: n, path: p, granted: g }); });
+        walk(n.children, p, g);
+      });
+    })(d.contained, [], true);
+    return out;
+  }
+
+  function entKey(e) { return [e.kind, e.application, e.attribute, e.value].join('\u0000'); }
+
+  function entMatches(e, f) {
+    return !f || [e.application, e.attribute, e.value, e.displayName].some(function (v) {
+      return v && String(v).toLowerCase().indexOf(f) >= 0;
+    });
+  }
+
+  function countNodes(nodes) {
+    var n = 0;
+    (nodes || []).forEach(function (x) { n += 1 + countNodes(x.children); });
+    return n;
+  }
+
+  function matchLabel(e) {
+    var parts = [];
+    if (e.negated) parts.push('must NOT have');
+    parts.push(OP_LABEL[e.operation] || (e.operation || '').toLowerCase());
+    if (e.any) parts.push('(any of)');
+    return parts.join(' ');
+  }
+
+  function entTable(rows) {
+    return h('table', { class: 'rx-table rx-enttable' },
+      h('thead', null, h('tr', null, h('th', { text: 'Application' }), h('th', { text: 'Attribute' }), h('th', { text: 'Entitlement' }), h('th', { text: 'Match' }))),
+      h('tbody', null, rows.map(function (e) {
+        var valueCell = e.displayName
+          ? h('td', null, h('div', { class: 'rx-idname', text: e.displayName }), h('div', { class: 'rx-entval rx-muted', text: e.value }))
+          : h('td', null, h('span', { class: 'rx-entval', text: e.value === null || e.value === undefined ? '—' : e.value }));
+        return h('tr', { class: e.negated ? 'rx-ent-negated' : null },
+          h('td', null, h('span', { class: 'rx-badge rx-type-ent', text: e.application || '—' })),
+          h('td', null, e.kind === 'permission'
+            ? [h('span', { class: 'rx-muted', text: 'Permission on ' }), h('span', { class: 'rx-cond-attr', text: e.attribute || '' })]
+            : h('span', { class: 'rx-cond-attr', text: e.kind === 'expression' ? 'filter' : (e.attribute || '') })),
+          valueCell,
+          h('td', { class: 'rx-muted', text: e.kind === 'expression' ? 'as written' : matchLabel(e) }));
+      })));
+  }
+
+  /** True when the node, or anything below it, has a row that passes the filter. */
+  function nodeHasMatch(n, f) {
+    return (n.entitlements || []).some(function (e) { return entMatches(e, f); }) ||
+      (n.children || []).some(function (c) { return nodeHasMatch(c, f); });
+  }
+
+  function entRoleCard(n, f, depth, via) {
+    var rows = (n.entitlements || []).filter(function (e) { return entMatches(e, f); });
+    var kids = (n.children || []).filter(function (c) { return !f || nodeHasMatch(c, f); });
+    var below = countNodes(n.children);
+    return h('details', { class: 'rx-entrole rx-entrole-' + n.relation + (depth ? ' rx-entrole-nested' : ''), open: true },
+      h('summary', null,
+        h('span', { class: 'rx-badge rx-rel-badge rx-rel-badge-' + n.relation, text: CONTAINS_LABEL[n.relation] || n.relation }),
+        roleLink(n), typeBadge(n.type),
+        n.disabled ? h('span', { class: 'rx-badge rx-disabled', text: 'disabled' }) : null,
+        n.cycle ? h('span', { class: 'rx-badge rx-disabled', text: 'loop' }) : null,
+        h('span', { class: 'rx-muted rx-entcount', text: (n.entitlements || []).length + ' entitlement' + ((n.entitlements || []).length === 1 ? '' : 's') +
+          (below ? ' · ' + below + ' role' + (below === 1 ? '' : 's') + ' below it' : '') })),
+      h('div', { class: 'rx-entrole-body' },
+        h('p', { class: 'rx-hint', text: (CONTAINS_HINT[n.relation] ? CONTAINS_HINT[n.relation](via ? '“' + via[via.length - 1] + '”' : 'this role') : '') +
+          (via ? ' Path: ' + via.join(' › ') + ' › ' + (n.displayName || n.name) + '.' : '') +
+          (n.orProfiles ? ' A person matches this role when any one of its profiles matches.' : '') }),
+        n.cycle ? h('p', { class: 'rx-empty', text: 'This role already appears higher up in this list (a loop in the role model).' })
+          : rows.length ? entTable(rows)
+          : h('p', { class: 'rx-empty', text: f && (n.entitlements || []).length ? 'No entitlement of this role matches the search.' : 'This role has no entitlement profiles of its own.' }),
+        kids.length ? h('div', { class: 'rx-entchildren' }, kids.map(function (c) {
+          return entRoleCard(c, f, depth + 1, (via || [state.role.displayName || state.role.name]).concat([n.displayName || n.name]));
+        })) : null));
+  }
+
+  function renderEntitlements(body, r) {
+    var d = state.entData;
+    if (!d) {
+      append(body, h('p', { class: 'rx-hint', text: state.entLoading ? 'Loading entitlements…' : '' }),
+        state.entLoading ? null : h('button', { class: 'rx-btn', text: 'Load entitlements', onclick: loadEntitlements }));
+      return;
+    }
+    var all = entRows(d);
+    var granted = {}, requestable = {}, apps = {};
+    all.forEach(function (x) {
+      if (x.e.kind === 'expression' || x.e.negated) return;
+      if (x.granted) granted[entKey(x.e)] = true; else requestable[entKey(x.e)] = true;
+      if (x.e.application) apps[x.e.application] = true;
+    });
+    Object.keys(granted).forEach(function (k) { delete requestable[k]; });
+    var n = function (o) { return Object.keys(o).length; };
+
+    append(body, h('div', { class: 'rx-summary' },
+      h('div', { class: 'rx-sumbox' }, h('span', { class: 'rx-stat-n', text: String(n(granted)) }), h('span', { class: 'rx-stat-l', text: 'entitlements granted with this role' })),
+      h('div', { class: 'rx-sumbox' }, h('span', { class: 'rx-stat-n', text: String(n(requestable)) }), h('span', { class: 'rx-stat-l', text: 'more can be requested (permitted roles)' })),
+      h('div', { class: 'rx-sumbox' }, h('span', { class: 'rx-stat-n', text: String(n(apps)) }), h('span', { class: 'rx-stat-l', text: 'applications' })),
+      h('div', { class: 'rx-sumbox' }, h('span', { class: 'rx-stat-n', text: String(countNodes(d.contained)) }), h('span', { class: 'rx-stat-l', text: 'roles it contains' }))));
+    if (d.truncated) append(body, h('p', { class: 'rx-warn', text: 'The role model below this role is very large, so this list is cut off. Open one of the roles below to see the rest.' }));
+
+    var f = (state.entFilter || '').toLowerCase();
+    var shown = all.filter(function (x) { return entMatches(x.e, f); });
+    append(body, h('div', { class: 'rx-toolbar' },
+      h('input', {
+        class: 'rx-input rx-input-sm', id: 'rx-entsearch', type: 'search', placeholder: 'Search application, attribute or value…', value: state.entFilter || '',
+        oninput: function (e) {
+          state.entFilter = e.target.value; renderMain();
+          var el = document.getElementById('rx-entsearch'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        }
+      }),
+      h('span', { class: 'rx-muted', text: f ? shown.length + ' of ' + all.length + ' shown' : '' }),
+      h('button', {
+        class: 'rx-btn rx-btn-ghost', text: 'Export to CSV', onclick: function () {
+          csv((r.name + '-entitlements.csv').replace(/\s+/g, '_'),
+            ['Role', 'Role type', 'How it is connected', 'Granted or requestable', 'Application', 'Attribute', 'Value', 'Display name', 'Match'],
+            shown.map(function (x) {
+              var how = x.path.length ? x.path.map(function (p) { return (CONTAINS_LABEL[p.relation] || p.relation) + ' ' + (p.displayName || p.name); }).join(' > ') : 'This role';
+              return [x.role.displayName || x.role.name, x.role.type, how, x.granted ? 'Granted' : 'Requestable',
+                x.e.application, x.e.kind === 'permission' ? 'Permission on ' + x.e.attribute : x.e.attribute, x.e.value, x.e.displayName,
+                x.e.kind === 'expression' ? 'as written' : matchLabel(x.e)];
+            }));
+        }
+      })));
+
+    var own = (d.role.entitlements || []).filter(function (e) { return entMatches(e, f); });
+    append(body, h('h3', { text: 'Granted directly by this role (' + (d.role.entitlements || []).length + ')' }));
+    if (d.role.orProfiles) append(body, h('p', { class: 'rx-hint', text: 'A person matches this role when any one of its profiles matches.' }));
+    append(body, own.length ? entTable(own)
+      : h('p', { class: 'rx-empty', text: f && (d.role.entitlements || []).length ? 'No entitlement of this role matches the search.' : 'This role has no entitlement profiles of its own.' }));
+
+    var direct = (d.contained || []).filter(function (c) { return !f || nodeHasMatch(c, f); });
+    append(body, h('h3', { text: 'Through the roles it is directly connected to (' + (d.contained || []).length + ')' }),
+      h('p', { class: 'rx-hint', text: 'Each role this role inherits from, requires or permits, with its entitlements and the roles below it.' }));
+    append(body, direct.length ? h('div', { class: 'rx-entlist' }, direct.map(function (c) { return entRoleCard(c, f, 0, null); }))
+      : h('p', { class: 'rx-empty', text: (d.contained || []).length ? 'No connected role has an entitlement that matches the search.' : 'This role does not inherit from, require or permit any other role.' }));
   }
 
   // Identities ----------------------------------------------------------
@@ -621,7 +798,7 @@
   // ---------------------------------------------------------------- boot
 
   // Pure helpers, exposed for the automated UI tests.
-  window.RoleExplorerTest = { parseSelector: parseSelector, criteriaSummary: criteriaSummary, csvText: csvText };
+  window.RoleExplorerTest = { parseSelector: parseSelector, criteriaSummary: criteriaSummary, csvText: csvText, entRows: entRows };
 
   renderShell();
   renderSidebar();

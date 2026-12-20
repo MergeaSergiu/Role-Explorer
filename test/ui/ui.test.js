@@ -35,6 +35,9 @@ function fakeApi(scenario) {
       const rows = all.filter(i => !f || (i.name + i.displayName).toLowerCase().includes(f));
       const start = +q.get('start') || 0;
       body = { kind: q.get('kind'), total: rows.length, start, identities: rows.slice(start, start + (+q.get('limit') || 25)) };
+    } else if (/^roles\/[^]+\/entitlements$/.test(p)) {
+      const id = p.substring(6, p.length - '/entitlements'.length);
+      body = (scenario.entitlements || {})[id] || { role: { id, name: id, type: 'it', entitlements: [] }, contained: [], truncated: false };
     } else if (/^roles\/[^]+\/candidates$/.test(p)) {
       body = { hasSelector: true, selectorKind: 'Attribute match', candidates: scenario.identities, candidateCount: scenario.identities.length,
         assignedCount: 1, scanned: 10, populationSize: 10, truncated: false, errors: 0, elapsedMs: 5, maxScan: 20000, maxMatches: 500 };
@@ -50,7 +53,22 @@ function fakeApi(scenario) {
   };
 }
 
+const E = (application, attribute, value, extra) => Object.assign({ kind: 'entitlement', application, attribute, value, operation: 'CONTAINS_ALL', any: false, negated: false }, extra || {});
+const ENTITLEMENTS = {
+  role: { id: 'r1', name: 'Finance Analyst', displayName: 'Finance Analyst', type: 'business', orProfiles: false, entitlements: [] },
+  truncated: false,
+  contained: [
+    { id: 'it1', name: 'IT-SAP-FI-Read', displayName: 'SAP FI read access', type: 'it', relation: 'requires', orProfiles: false,
+      entitlements: [E('SAP ERP', 'groups', 'SAP_FI_DISPLAY', { displayName: 'FI display' }), E('SAP ERP', 'groups', 'SAP_CO_DISPLAY')],
+      children: [{ id: 'it0', name: 'IT-AD-Base', displayName: 'AD base access', type: 'it', relation: 'inherits', orProfiles: false,
+        entitlements: [E('Active Directory', 'memberOf', 'CN=Finance Staff,OU=Groups,DC=corp', { displayName: 'Finance Staff', operation: 'EQ' })], children: [] }] },
+    { id: 'it2', name: 'IT-Payments-Approve', displayName: XSS, type: XSS, relation: 'permits', orProfiles: true,
+      entitlements: [E(XSS, XSS, XSS, { displayName: XSS }), E('Payments', 'FI_TABLE', 'read,write', { kind: 'permission', operation: 'RIGHTS' })], children: [] }
+  ]
+};
+
 const SCENARIO = {
+  entitlements: { r1: ENTITLEMENTS },
   roles: [{ id: 'r1', name: 'Finance Analyst', type: 'business' }, { id: 'r/2', name: XSS, type: 'it' }],
   identities: [
     { id: 'i1', name: 'alice', displayName: 'Alice ' + XSS, department: XSS, manager: 'M', email: '=HYPERLINK("http://evil")', source: 'Rule', sourceLabel: XSS, assignedOn: 0 },
@@ -68,6 +86,7 @@ const SCENARIO = {
       requiredBy: [{ id: 'r/2', name: XSS, displayName: XSS, type: 'it' }],
       ancestors: [{ id: 'r/2', name: XSS, displayName: XSS, type: XSS, relation: 'requires', children: [] }] },
     'r/2': { name: XSS, type: 'it', hasSelector: true, selectorKind: 'Filter',
+      requires: [{ id: 'r1', name: 'Finance Analyst', displayName: 'Finance Analyst', type: 'business' }],
       selectorXml: '<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">]>' +
         '<IdentitySelector><CompoundFilter><Applications><Reference class="sailpoint.object.Application" name="Workday"/></Applications>' +
         '<CompositeFilter operation="OR"><Filter operation="IN" property="0:status"><Value><List><String>A</String><String>B</String></List></Value></Filter>' +
@@ -116,7 +135,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await noXss(page); await page.close();
   });
 
-  for (const tab of ['partof', 'contains', 'identities', 'criteria']) {
+  for (const tab of ['partof', 'contains', 'entitlements', 'identities', 'criteria']) {
     await test('no script injection on the "' + tab + '" tab', async () => {
       const page = await open('role=r1&tab=' + tab);
       if (tab === 'criteria') { await page.click('.rx-btn'); await sleep(200); }
@@ -219,6 +238,48 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await page.type('#rx-candsearch', 'bob'); await sleep(100);
     const rows = await page.$$eval('.rx-tabbody tbody tr', els => els.map(e => e.textContent));
     assert(rows.length === 1 && rows[0].includes('Bob'), rows.join('|'));
+    await page.close();
+  });
+
+  await test('entitlements tab lists each directly connected role with its entitlements and the roles below it', async () => {
+    const page = await open('role=r1&tab=entitlements');
+    const reqs = await page.evaluate(() => window.__requests);
+    assert(reqs.some(u => u.endsWith('/roles/r1/entitlements')), reqs.join(', '));
+    const cards = await page.$$eval('.rx-tabbody .rx-entlist > .rx-entrole > summary', els => els.map(e => e.textContent));
+    assert(cards.length === 2, 'expected 2 direct roles, got ' + cards.length);
+    assert(cards[0].includes('Requires') && cards[0].includes('SAP FI read access') && cards[0].includes('2 entitlements'), cards[0]);
+    assert(cards[1].includes('Permits'), cards[1]);
+    const nested = await page.$eval('.rx-entrole-nested', el => el.textContent);
+    assert(nested.includes('Inherits from') && nested.includes('AD base access') && nested.includes('Finance Staff') &&
+      nested.includes('CN=Finance Staff,OU=Groups,DC=corp'), nested);
+    assert(nested.includes('Path: Finance Analyst › SAP FI read access › AD base access'), nested);
+    const sums = await page.$$eval('.rx-sumbox .rx-stat-n', els => els.map(e => e.textContent));
+    assert(sums.join(',') === '3,2,4,3', 'granted, requestable, apps, roles: ' + sums.join(','));
+    const own = await page.$eval('.rx-tabbody', el => el.textContent);
+    assert(own.includes('This role has no entitlement profiles of its own.'), 'own section');
+    assert(own.includes('Permission on FI_TABLE') && own.includes('any one of its profiles'), 'permission row and OR-profile hint');
+    await noXss(page); await page.close();
+  });
+
+  await test('entitlement search filters rows and hides roles without a match', async () => {
+    const page = await open('role=r1&tab=entitlements');
+    await page.type('#rx-entsearch', 'finance staff'); await sleep(100);
+    const rows = await page.$$eval('.rx-enttable tbody tr', els => els.map(e => e.textContent));
+    assert(rows.length === 1 && rows[0].includes('Finance Staff'), rows.join('|'));
+    const cards = await page.$$eval('.rx-entlist > .rx-entrole', els => els.length);
+    assert(cards === 1, 'only the role path leading to the match should stay, got ' + cards);
+    const focused = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    assert(focused === 'rx-entsearch', 'focus should stay in the search box');
+    await page.close();
+  });
+
+  await test('entitlements are loaded once per role and the request id is URL-encoded', async () => {
+    const page = await open('role=' + encodeURIComponent('r/2') + '&tab=contains');
+    await page.click('.rx-toolbar-end .rx-btn'); await sleep(200);
+    await page.click('.rx-tab:nth-child(1)'); await sleep(50);
+    await page.click('.rx-tab:nth-child(3)'); await sleep(200);
+    const reqs = await page.evaluate(() => window.__requests.filter(u => u.includes('/entitlements')));
+    assert(reqs.length === 1 && reqs[0].endsWith('/roles/r%2F2/entitlements'), reqs.join(', '));
     await page.close();
   });
 

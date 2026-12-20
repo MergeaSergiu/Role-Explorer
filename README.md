@@ -1,6 +1,6 @@
 # Role Explorer – IdentityIQ plugin
 
-A full-page IdentityIQ plugin that answers three questions about any role:
+A full-page IdentityIQ plugin that answers four questions about any role:
 
 1. **Who has it?** Identities with the role *assigned* (with how it was assigned: automatic
    assignment rule / birthright, access request, manual, etc., plus date and assigner) and
@@ -11,6 +11,11 @@ A full-page IdentityIQ plugin that answers three questions about any role:
 3. **What are the criteria, and who else qualifies?** The role's assignment criteria are shown in plain language (a one-line summary in the header and a full breakdown of match terms, filters, populations, scripts and rules). For roles with assignment criteria (match list, filter, population,
    script or rule): active identities that match the criteria but do **not** have the role
    assigned yet, with a flag for those who already have the access detected. Export to CSV.
+4. **Which entitlements does it carry?** The *Entitlements* tab lists the role's own entitlement
+   profiles and, for every role it is directly connected to (roles it requires, permits or
+   inherits from, of any type), that role's entitlements (application, attribute, value and the
+   catalog display name), including the roles further down (inherited or required by those roles).
+   Shows what is granted with the role versus what can only be requested, with search and CSV export.
 
 ## Build
 
@@ -18,7 +23,7 @@ A full-page IdentityIQ plugin that answers three questions about any role:
 IIQ_LIB=/opt/tomcat/webapps/identityiq/WEB-INF/lib ./build.sh
 ```
 
-Produces `build/RoleExplorer-1.0.0.zip`. Requires a JDK (8 or newer) and `zip`.
+Produces `build/RoleExplorer-1.1.0.zip`. Requires only a JDK (8 or newer); works in Git Bash on Windows too.
 
 ## Install
 
@@ -49,6 +54,7 @@ Base: `/identityiq/plugin/rest/roleexplorer` (all GET, require `ViewRoleExplorer
 | `roles/{id}` | role details, counts, direct parents/children, full ancestor tree |
 | `roles/{id}/identities?kind=assigned\|detected&q=&start=&limit=` | paged identities |
 | `roles/{id}/candidates?maxScan=&maxMatches=` | identities that match the criteria but aren't assigned |
+| `roles/{id}/entitlements` | entitlements of the role and of every role it contains (inherits / requires / permits), as a tree |
 
 ## Tests
 
@@ -56,8 +62,8 @@ Base: `/identityiq/plugin/rest/roleexplorer` (all GET, require `ViewRoleExplorer
 ./run-tests.sh
 ```
 
-Runs 28 Java unit tests (against the IdentityIQ stand-ins in `test/stubs`, no IdentityIQ needed)
-and 15 headless-browser UI tests (needs Node 18+ and Chrome/Chromium; set `CHROME_PATH` if it
+Runs 36 Java unit tests (against the IdentityIQ stand-ins in `test/stubs`, no IdentityIQ needed)
+and 19 headless-browser UI tests (needs Node 18+ and Chrome/Chromium; set `CHROME_PATH` if it
 isn't found). Test dependencies download into `test/.lib` and `test/ui/node_modules`, which
 git ignores. See [SECURITY-REVIEW.md](SECURITY-REVIEW.md) for the security findings.
 

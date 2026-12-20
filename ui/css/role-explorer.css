@@ -109,3 +109,27 @@
 .rx-root .rx-cond-op { color:var(--rx-muted); font-style:italic; }
 .rx-root .rx-cond-val { background:#fff7e6; border:1px solid #f3d48a; border-radius:4px; padding:1px 6px; font-family:Consolas, Menlo, monospace; font-size:13px; }
 .rx-root .rx-code { background:#f6f8fa; border:1px solid var(--rx-line); border-radius:6px; padding:10px; font-size:12px; overflow:auto; max-height:260px; margin:6px 0 0; }
+
+/* Entitlements */
+.rx-root .rx-entlist { display:flex; flex-direction:column; gap:10px; }
+.rx-root .rx-entrole { border:1px solid var(--rx-line); border-left:4px solid #9bb8da; border-radius:8px; background:#fcfcfd; }
+.rx-root .rx-entrole-requires { border-left-color:#6a3fb0; }
+.rx-root .rx-entrole-inherits { border-left-color:#0b5cad; }
+.rx-root .rx-entrole-permits { border-left-color:#e0b35a; }
+.rx-root .rx-entrole > summary { display:flex; align-items:center; gap:8px; padding:10px 12px; cursor:pointer; flex-wrap:wrap; }
+.rx-root .rx-entrole-body { padding:0 12px 12px; }
+.rx-root .rx-entrole-nested { background:#fff; }
+.rx-root .rx-entchildren { display:flex; flex-direction:column; gap:8px; margin:10px 0 0 14px; }
+.rx-root .rx-entcount { margin-left:auto; }
+.rx-root .rx-rel-badge { background:#eef0f3; color:#4b5563; }
+.rx-root .rx-rel-badge-requires { background:#f3ecfb; color:#6a3fb0; }
+.rx-root .rx-rel-badge-inherits { background:#e8f1fb; color:#0b5cad; }
+.rx-root .rx-rel-badge-permits { background:#fff4e0; color:#8a5a00; }
+.rx-root .rx-enttable { background:#fff; }
+.rx-root .rx-entval { font-family:Consolas, Menlo, monospace; font-size:12px; word-break:break-all; }
+.rx-root .rx-ent-negated td { background:#fff5f4; }
+.rx-root .rx-enttable { table-layout:fixed; }
+.rx-root .rx-enttable th:nth-child(1) { width:20%; }
+.rx-root .rx-enttable th:nth-child(2) { width:20%; }
+.rx-root .rx-enttable th:nth-child(4) { width:16%; }
+.rx-root #rx-entsearch { width:320px; }
