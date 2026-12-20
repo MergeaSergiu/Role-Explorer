@@ -28,7 +28,7 @@
 .rx-root .rx-meta { display:flex; gap:18px; color:var(--rx-muted); margin-top:6px; font-size:13px; }
 .rx-root .rx-meta b { color:var(--rx-ink); font-weight:600; }
 .rx-root .rx-desc { margin:8px 0 0; color:#374151; }
-.rx-root .rx-stats { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-top:14px; }
+.rx-root .rx-stats { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-top:14px; }
 .rx-root .rx-stat, .rx-root .rx-sumbox { display:flex; flex-direction:column; align-items:flex-start; padding:10px 12px; border:1px solid var(--rx-line); border-radius:8px; background:#fafbfc; text-align:left; font:inherit; color:inherit; }
 .rx-root .rx-stat { cursor:pointer; }
 .rx-root .rx-stat:hover { border-color:var(--rx-accent); }

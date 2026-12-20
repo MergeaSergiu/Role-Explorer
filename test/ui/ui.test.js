@@ -135,7 +135,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await noXss(page); await page.close();
   });
 
-  for (const tab of ['partof', 'contains', 'entitlements', 'identities', 'criteria']) {
+  for (const tab of ['contains', 'entitlements', 'identities', 'criteria']) {
     await test('no script injection on the "' + tab + '" tab', async () => {
       const page = await open('role=r1&tab=' + tab);
       if (tab === 'criteria') { await page.click('.rx-btn'); await sleep(200); }
@@ -221,6 +221,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await page.close();
   });
 
+  await test('"Contains" is the first tab and opens by default; there is no "Part of" tab', async () => {
+    const page = await open('role=r1');
+    const tabs = await page.$$eval('.rx-tab', els => els.map(e => e.textContent));
+    assert(tabs.join('|') === 'Contains|Entitlements|Identities|Assignment criteria', tabs.join('|'));
+    const active = await page.$eval('.rx-tab-active', el => el.textContent);
+    assert(active === 'Contains', 'default tab: ' + active);
+    await page.close();
+    const old = await open('role=r1&tab=partof');
+    const fallback = await old.$eval('.rx-tab-active', el => el.textContent);
+    assert(fallback === 'Contains', 'old Part of links should open Contains, got ' + fallback);
+    await old.close();
+  });
+
+  await test('identities tab shows no department or manager columns', async () => {
+    for (const kind of ['assigned', 'detected']) {
+      const page = await open('role=r1&tab=identities');
+      if (kind === 'detected') { await page.click('.rx-segbtn:nth-child(2)'); await sleep(200); }
+      const heads = await page.$$eval('.rx-tabbody thead th', els => els.map(e => e.textContent));
+      assert(heads.length && !heads.includes('Department') && !heads.includes('Manager'), kind + ': ' + heads.join('|'));
+      const cells = await page.$$eval('.rx-tabbody tbody tr:last-child td', els => els.map(e => e.textContent));
+      assert(cells.length === heads.length && !cells.includes('Finance'), kind + ' row: ' + cells.join('|'));
+      await page.close();
+    }
+  });
+
   await test('identity search inside a role filters the list', async () => {
     const page = await open('role=r1&tab=identities');
     await page.type('#rx-idsearch', 'bob');
@@ -277,7 +302,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const page = await open('role=' + encodeURIComponent('r/2') + '&tab=contains');
     await page.click('.rx-toolbar-end .rx-btn'); await sleep(200);
     await page.click('.rx-tab:nth-child(1)'); await sleep(50);
-    await page.click('.rx-tab:nth-child(3)'); await sleep(200);
+    await page.click('.rx-tab:nth-child(2)'); await sleep(200);
     const reqs = await page.evaluate(() => window.__requests.filter(u => u.includes('/entitlements')));
     assert(reqs.length === 1 && reqs[0].endsWith('/roles/r%2F2/entitlements'), reqs.join(', '));
     await page.close();

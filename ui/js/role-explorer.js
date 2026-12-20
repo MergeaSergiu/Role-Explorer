@@ -12,14 +12,12 @@
     (((window.SailPoint && SailPoint.CONTEXT_PATH) || '/identityiq') + '/plugin/rest/roleexplorer');
 
   var TABS = [
-    { id: 'partof', label: 'Part of' },
     { id: 'contains', label: 'Contains' },
     { id: 'entitlements', label: 'Entitlements' },
     { id: 'identities', label: 'Identities' },
     { id: 'criteria', label: 'Assignment criteria' }
   ];
 
-  var RELATION_LABEL = { requires: 'required by', permits: 'permitted by', inherits: 'inherited by' };
   // Downward relations, as seen from the role that contains the other one.
   var CONTAINS_LABEL = { inherits: 'Inherits from', requires: 'Requires', permits: 'Permits' };
   var CONTAINS_HINT = {
@@ -30,7 +28,7 @@
 
   var state = {
     query: '', type: '', types: [], results: [],
-    role: null, tab: 'partof',
+    role: null, tab: 'contains',
     idKind: 'assigned', idFilter: '', idStart: 0, idPage: 25, idData: null,
     candidates: null, candidatesLoading: false,
     entData: null, entLoading: false, entFilter: ''
@@ -166,7 +164,7 @@
   function openRole(id, tab, runCandidates) {
     api('roles/' + encodeURIComponent(id)).then(function (role) {
       state.role = role;
-      state.tab = tab || 'partof';
+      state.tab = TABS.some(function (t) { return t.id === tab; }) ? tab : 'contains';
       state.idKind = 'assigned'; state.idFilter = ''; state.idStart = 0; state.idData = null;
       state.candidates = null; state.candFilter = '';
       state.entData = null; state.entLoading = false; state.entFilter = '';
@@ -264,7 +262,6 @@
       return;
     }
 
-    var parentCount = r.requiredBy.length + r.permittedBy.length + r.inheritedBy.length;
     var childCount = r.requires.length + r.permits.length + r.inheritsFrom.length;
 
     append(main, h('div', { class: 'rx-card rx-rolehead' },
@@ -284,7 +281,6 @@
       h('div', { class: 'rx-stats' },
         stat(r.assignedCount, 'assigned identities', 'identities', 'assigned'),
         stat(r.detectedCount, 'identities with it detected', 'identities', 'detected'),
-        stat(parentCount, 'roles it is part of', 'partof'),
         stat(childCount, 'roles it contains', 'contains'))));
 
     append(main, h('nav', { class: 'rx-tabs' }, TABS.map(function (t) {
@@ -296,8 +292,7 @@
 
     var body = h('div', { class: 'rx-card rx-tabbody' });
     append(main, body);
-    if (state.tab === 'partof') renderPartOf(body, r);
-    else if (state.tab === 'contains') renderContains(body, r);
+    if (state.tab === 'contains') renderContains(body, r);
     else if (state.tab === 'entitlements') renderEntitlements(body, r);
     else if (state.tab === 'identities') renderIdentities(body, r);
     else renderCriteria(body, r);
@@ -316,44 +311,6 @@
     state.tab = id; setHash(); renderMain();
     if (id === 'identities') loadIdentities();
     if (id === 'entitlements' && !state.entData && !state.entLoading) loadEntitlements();
-  }
-
-  // Part of -------------------------------------------------------------
-
-  function renderPartOf(body, r) {
-    var roots = [];
-    (function collect(nodes) {
-      nodes.forEach(function (n) {
-        if (!n.children || !n.children.length) { if (!roots.some(function (x) { return x.id === n.id; })) roots.push(n); }
-        else collect(n.children);
-      });
-    })(r.ancestors || []);
-
-    if (!r.ancestors || !r.ancestors.length) {
-      append(body, h('p', { class: 'rx-empty', text: 'No other role requires, permits or inherits this role. It is a top-level role.' }));
-      return;
-    }
-
-    append(body, h('h3', { text: 'Top-level roles that include it (' + roots.length + ')' }),
-      h('div', { class: 'rx-chips' }, roots.map(function (n) {
-        return h('span', { class: 'rx-chip' }, roleLink(n), typeBadge(n.type));
-      })),
-      h('h3', { text: 'Full path up the role model' }),
-      h('p', { class: 'rx-hint', text: 'Read from the top: “' + (r.displayName || r.name) + '” is required by, permitted by or inherited by each role below it.' }),
-      h('div', { class: 'rx-tree' },
-        h('div', { class: 'rx-node rx-node-self' }, h('b', { text: r.displayName || r.name }), typeBadge(r.type)),
-        tree(r.ancestors)));
-  }
-
-  function tree(nodes) {
-    return h('ul', null, nodes.map(function (n) {
-      return h('li', null,
-        h('div', { class: 'rx-node' },
-          h('span', { class: 'rx-rel rx-rel-' + n.relation, text: RELATION_LABEL[n.relation] || n.relation }),
-          roleLink(n), typeBadge(n.type),
-          n.cycle ? h('span', { class: 'rx-badge rx-disabled', text: 'loop' }) : null),
-        n.children && n.children.length ? tree(n.children) : null);
-    }));
   }
 
   // Contains ------------------------------------------------------------
@@ -549,8 +506,8 @@
       d && d.identities.length ? h('button', {
         class: 'rx-btn rx-btn-ghost', text: 'Export page to CSV', onclick: function () {
           csv((r.name + '-' + state.idKind + '.csv').replace(/\s+/g, '_'),
-            ['Identity', 'Display name', 'Department', 'Manager', 'How assigned', 'Assigned on', 'Assigned by'],
-            d.identities.map(function (i) { return [i.name, i.displayName, i.department, i.manager, i.sourceLabel, fmtDate(i.assignedOn), i.assigner]; }));
+            ['Identity', 'Display name', 'How assigned', 'Assigned on', 'Assigned by'],
+            d.identities.map(function (i) { return [i.name, i.displayName, i.sourceLabel, fmtDate(i.assignedOn), i.assigner]; }));
         }
       }) : null);
     append(body, toolbar);
@@ -565,14 +522,13 @@
     var assigned = d.kind === 'assigned';
     append(body, h('table', { class: 'rx-table' },
       h('thead', null, h('tr', null,
-        h('th', { text: 'Identity' }), h('th', { text: 'Department' }), h('th', { text: 'Manager' }),
+        h('th', { text: 'Identity' }),
         assigned ? h('th', { text: 'How it was assigned' }) : null,
         assigned ? h('th', { text: 'Assigned on' }) : null,
         assigned ? h('th', { text: 'Assigned by' }) : null)),
       h('tbody', null, d.identities.map(function (i) {
         return h('tr', null,
           h('td', null, h('div', { class: 'rx-idname', text: i.displayName }), h('div', { class: 'rx-muted', text: i.name })),
-          h('td', { text: i.department || '' }), h('td', { text: i.manager || '' }),
           assigned ? h('td', null, sourceBadge(i)) : null,
           assigned ? h('td', { text: fmtDate(i.assignedOn) }) : null,
           assigned ? h('td', { text: i.assigner || '' }) : null);

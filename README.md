@@ -5,9 +5,8 @@ A full-page IdentityIQ plugin that answers four questions about any role:
 1. **Who has it?** Identities with the role *assigned* (with how it was assigned: automatic
    assignment rule / birthright, access request, manual, etc., plus date and assigner) and
    identities where the role is *detected*.
-2. **What is it part of?** For IT (or any) role: every role that requires it, permits it, or
-   inherits it, walked all the way up to the top-level business / birthright roles, shown as a tree.
-   The *Contains* tab shows the opposite direction.
+2. **What does it contain?** The *Contains* tab (the first tab) lists the roles it requires,
+   permits and inherits from.
 3. **What are the criteria, and who else qualifies?** The role's assignment criteria are shown in plain language (a one-line summary in the header and a full breakdown of match terms, filters, populations, scripts and rules). For roles with assignment criteria (match list, filter, population,
    script or rule): active identities that match the criteria but do **not** have the role
    assigned yet, with a flag for those who already have the access detected. Export to CSV.
@@ -23,7 +22,7 @@ A full-page IdentityIQ plugin that answers four questions about any role:
 IIQ_LIB=/opt/tomcat/webapps/identityiq/WEB-INF/lib ./build.sh
 ```
 
-Produces `build/RoleExplorer-1.1.0.zip`. Requires only a JDK (8 or newer); works in Git Bash on Windows too.
+Produces `build/RoleExplorer-1.1.1.zip`. Requires only a JDK (8 or newer); works in Git Bash on Windows too.
 
 ## Install
 
@@ -63,7 +62,7 @@ Base: `/identityiq/plugin/rest/roleexplorer` (all GET, require `ViewRoleExplorer
 ```
 
 Runs 36 Java unit tests (against the IdentityIQ stand-ins in `test/stubs`, no IdentityIQ needed)
-and 19 headless-browser UI tests (needs Node 18+ and Chrome/Chromium; set `CHROME_PATH` if it
+and 20 headless-browser UI tests (needs Node 18+ and Chrome/Chromium; set `CHROME_PATH` if it
 isn't found). Test dependencies download into `test/.lib` and `test/ui/node_modules`, which
 git ignores. See [SECURITY-REVIEW.md](SECURITY-REVIEW.md) for the security findings.
 
